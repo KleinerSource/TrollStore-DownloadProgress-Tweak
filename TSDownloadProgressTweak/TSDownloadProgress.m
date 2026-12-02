@@ -65,11 +65,18 @@ static NSString *TSFormatSpeed(double bytesPerSec) {
 - (void)updateProgress:(double)fraction received:(int64_t)received expected:(int64_t)expected speed:(double)speed;
 @end
 
+static const CGFloat kTSAlertContentWidth = 270.0;
+static const CGFloat kTSProgressBarWidth = 230.0;
+
 @implementation TSDownloadProgressContentViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.preferredContentSize = CGSizeMake(270.0, 82.0);
+    self.preferredContentSize = CGSizeMake(kTSAlertContentWidth, 82.0);
+
+    NSLayoutConstraint *widthConstraint = [self.view.widthAnchor constraintEqualToConstant:kTSAlertContentWidth];
+    widthConstraint.priority = 999;
+    widthConstraint.active = YES;
 
     NSLayoutConstraint *heightConstraint = [self.view.heightAnchor constraintEqualToConstant:82.0];
     heightConstraint.priority = 999;
@@ -78,6 +85,12 @@ static NSString *TSFormatSpeed(double bytesPerSec) {
     UILabel *pct = [[UILabel alloc] init];
     pct.translatesAutoresizingMaskIntoConstraints = NO;
     pct.textAlignment = NSTextAlignmentCenter;
+    pct.numberOfLines = 1;
+    pct.lineBreakMode = NSLineBreakByTruncatingTail;
+    pct.adjustsFontSizeToFitWidth = YES;
+    pct.minimumScaleFactor = 0.75;
+    [pct setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [pct setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     pct.font = [UIFont monospacedDigitSystemFontOfSize:22.0 weight:UIFontWeightSemibold];
     if (@available(iOS 13.0, *)) {
         pct.textColor = [UIColor labelColor];
@@ -110,6 +123,8 @@ static NSString *TSFormatSpeed(double bytesPerSec) {
     UILabel *detail = [[UILabel alloc] init];
     detail.translatesAutoresizingMaskIntoConstraints = NO;
     detail.textAlignment = NSTextAlignmentCenter;
+    detail.numberOfLines = 1;
+    detail.lineBreakMode = NSLineBreakByTruncatingTail;
     detail.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightRegular];
     if (@available(iOS 13.0, *)) {
         detail.textColor = [UIColor secondaryLabelColor];
@@ -117,20 +132,24 @@ static NSString *TSFormatSpeed(double bytesPerSec) {
         detail.textColor = [UIColor darkGrayColor];
     }
     detail.adjustsFontSizeToFitWidth = YES;
-    detail.minimumScaleFactor = 0.8;
+    detail.minimumScaleFactor = 0.75;
+    [detail setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [detail setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     detail.text = @"正在连接...";
     [self.view addSubview:detail];
     self.detailLabel = detail;
 
     [NSLayoutConstraint activateConstraints:@[
-        [pct.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4.0],
-        [pct.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
-        [pct.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
-
         [track.topAnchor constraintEqualToAnchor:pct.bottomAnchor constant:10.0],
-        [track.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
-        [track.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
+        [track.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [track.widthAnchor constraintEqualToConstant:kTSProgressBarWidth],
+        [track.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [track.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-20.0],
         [track.heightAnchor constraintEqualToConstant:6.0],
+
+        [pct.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4.0],
+        [pct.leadingAnchor constraintEqualToAnchor:track.leadingAnchor],
+        [pct.trailingAnchor constraintEqualToAnchor:track.trailingAnchor],
 
         [fill.leadingAnchor constraintEqualToAnchor:track.leadingAnchor],
         [fill.topAnchor constraintEqualToAnchor:track.topAnchor],
@@ -138,18 +157,16 @@ static NSString *TSFormatSpeed(double bytesPerSec) {
         self.fillWidthConstraint,
 
         [detail.topAnchor constraintEqualToAnchor:track.bottomAnchor constant:8.0],
-        [detail.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
-        [detail.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
+        [detail.leadingAnchor constraintEqualToAnchor:track.leadingAnchor],
+        [detail.trailingAnchor constraintEqualToAnchor:track.trailingAnchor],
         [detail.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.bottomAnchor constant:-12.0]
     ]];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGFloat w = self.trackView.bounds.size.width;
-    if (w > 0.0) {
-        self.fillWidthConstraint.constant = w * (CGFloat)self.currentFraction;
-    }
+    CGFloat w = (self.trackView.bounds.size.width > 0.0) ? self.trackView.bounds.size.width : kTSProgressBarWidth;
+    self.fillWidthConstraint.constant = w * (CGFloat)self.currentFraction;
 }
 
 - (void)updateProgress:(double)fraction received:(int64_t)received expected:(int64_t)expected speed:(double)speed {
@@ -166,16 +183,14 @@ static NSString *TSFormatSpeed(double bytesPerSec) {
             self.detailLabel.text = sizePart;
         }
 
-        CGFloat w = self.trackView.bounds.size.width;
-        if (w > 0.0) {
-            self.fillWidthConstraint.constant = w * (CGFloat)fraction;
-            [UIView animateWithDuration:0.12
-                                  delay:0.0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
-                             animations:^{
-                [self.trackView layoutIfNeeded];
-            } completion:nil];
-        }
+        CGFloat w = (self.trackView.bounds.size.width > 0.0) ? self.trackView.bounds.size.width : kTSProgressBarWidth;
+        self.fillWidthConstraint.constant = w * (CGFloat)fraction;
+        [UIView animateWithDuration:0.12
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            [self.trackView layoutIfNeeded];
+        } completion:nil];
     } else if (received > 0) {
         self.percentLabel.text = TSFormatBytes(received);
         if (speed > 0.0) {
