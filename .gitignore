@@ -1,0 +1,7 @@
+TrollStore_2.1.1_0910.tar
+TrollStore.app/
+*.ipa
+*.tar
+*.dylib
+build/
+dist/

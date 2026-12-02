@@ -1,0 +1,39 @@
+name: Build TSDownloadProgress dylib
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & iPhoneOS SDK info
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build TSDownloadProgress.dylib
+        run: |
+          make -C TSDownloadProgressTweak
+
+      - name: Verify Mach-O dylib output
+        run: |
+          file TSDownloadProgressTweak/TSDownloadProgress.dylib
+          otool -L TSDownloadProgressTweak/TSDownloadProgress.dylib
+          otool -l TSDownloadProgressTweak/TSDownloadProgress.dylib | grep -A 3 LC_ID_DYLIB
+          nm -gU TSDownloadProgressTweak/TSDownloadProgress.dylib || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TSDownloadProgress-dylib
+          path: |
+            TSDownloadProgressTweak/TSDownloadProgress.dylib
+            TrollStore.entitlements.plist
