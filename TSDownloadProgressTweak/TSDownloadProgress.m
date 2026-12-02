@@ -8,7 +8,7 @@
 
 @interface TSPresentationDelegate : NSObject
 + (UIAlertController *)activityController;
-+ (void)startActivity:(NSString *)activity withCancelHandler:(void (^)(void))cancelHandler;
++ (void)setActivityController:(UIAlertController *)controller;
 + (void)stopActivityWithCompletion:(void (^)(void))completion;
 + (void)presentViewController:(UIViewController *)viewControllerToPresent animated:(BOOL)flag completion:(void (^)(void))completion;
 @end
@@ -32,14 +32,172 @@ static NSString *TSLoc(NSString *key, NSString *fallback) {
     return fallback;
 }
 
+static NSString *TSFormatBytes(int64_t bytes) {
+    if (bytes < 0) bytes = 0;
+    if (bytes < 1024) {
+        return [NSString stringWithFormat:@"%lld B", bytes];
+    } else if (bytes < 1024 * 1024) {
+        return [NSString stringWithFormat:@"%.1f KB", (double)bytes / 1024.0];
+    } else if (bytes < 1024LL * 1024LL * 1024LL) {
+        return [NSString stringWithFormat:@"%.2f MB", (double)bytes / 1048576.0];
+    } else {
+        return [NSString stringWithFormat:@"%.2f GB", (double)bytes / 1073741824.0];
+    }
+}
+
+static NSString *TSFormatSpeed(double bytesPerSec) {
+    if (bytesPerSec < 1024.0) {
+        return [NSString stringWithFormat:@"%.0f B/s", bytesPerSec];
+    } else if (bytesPerSec < 1048576.0) {
+        return [NSString stringWithFormat:@"%.1f KB/s", bytesPerSec / 1024.0];
+    } else {
+        return [NSString stringWithFormat:@"%.2f MB/s", bytesPerSec / 1048576.0];
+    }
+}
+
+@interface TSDownloadProgressContentViewController : UIViewController
+@property (nonatomic, strong) UILabel *percentLabel;
+@property (nonatomic, strong) UIView *trackView;
+@property (nonatomic, strong) UIView *fillView;
+@property (nonatomic, strong) NSLayoutConstraint *fillWidthConstraint;
+@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, assign) double currentFraction;
+- (void)updateProgress:(double)fraction received:(int64_t)received expected:(int64_t)expected speed:(double)speed;
+@end
+
+@implementation TSDownloadProgressContentViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.preferredContentSize = CGSizeMake(270.0, 82.0);
+
+    NSLayoutConstraint *heightConstraint = [self.view.heightAnchor constraintEqualToConstant:82.0];
+    heightConstraint.priority = 999;
+    heightConstraint.active = YES;
+
+    UILabel *pct = [[UILabel alloc] init];
+    pct.translatesAutoresizingMaskIntoConstraints = NO;
+    pct.textAlignment = NSTextAlignmentCenter;
+    pct.font = [UIFont monospacedDigitSystemFontOfSize:22.0 weight:UIFontWeightSemibold];
+    if (@available(iOS 13.0, *)) {
+        pct.textColor = [UIColor labelColor];
+    }
+    pct.text = @"0.0%";
+    [self.view addSubview:pct];
+    self.percentLabel = pct;
+
+    UIView *track = [[UIView alloc] init];
+    track.translatesAutoresizingMaskIntoConstraints = NO;
+    if (@available(iOS 13.0, *)) {
+        track.backgroundColor = [UIColor systemFillColor];
+    } else {
+        track.backgroundColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    }
+    track.layer.cornerRadius = 3.0;
+    track.clipsToBounds = YES;
+    [self.view addSubview:track];
+    self.trackView = track;
+
+    UIView *fill = [[UIView alloc] init];
+    fill.translatesAutoresizingMaskIntoConstraints = NO;
+    fill.backgroundColor = [UIColor systemBlueColor];
+    fill.layer.cornerRadius = 3.0;
+    [track addSubview:fill];
+    self.fillView = fill;
+
+    self.fillWidthConstraint = [fill.widthAnchor constraintEqualToConstant:0.0];
+
+    UILabel *detail = [[UILabel alloc] init];
+    detail.translatesAutoresizingMaskIntoConstraints = NO;
+    detail.textAlignment = NSTextAlignmentCenter;
+    detail.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightRegular];
+    if (@available(iOS 13.0, *)) {
+        detail.textColor = [UIColor secondaryLabelColor];
+    } else {
+        detail.textColor = [UIColor darkGrayColor];
+    }
+    detail.adjustsFontSizeToFitWidth = YES;
+    detail.minimumScaleFactor = 0.8;
+    detail.text = @"正在连接...";
+    [self.view addSubview:detail];
+    self.detailLabel = detail;
+
+    [NSLayoutConstraint activateConstraints:@[
+        [pct.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4.0],
+        [pct.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [pct.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
+
+        [track.topAnchor constraintEqualToAnchor:pct.bottomAnchor constant:10.0],
+        [track.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [track.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
+        [track.heightAnchor constraintEqualToConstant:6.0],
+
+        [fill.leadingAnchor constraintEqualToAnchor:track.leadingAnchor],
+        [fill.topAnchor constraintEqualToAnchor:track.topAnchor],
+        [fill.bottomAnchor constraintEqualToAnchor:track.bottomAnchor],
+        self.fillWidthConstraint,
+
+        [detail.topAnchor constraintEqualToAnchor:track.bottomAnchor constant:8.0],
+        [detail.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20.0],
+        [detail.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20.0],
+        [detail.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.bottomAnchor constant:-12.0]
+    ]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat w = self.trackView.bounds.size.width;
+    if (w > 0.0) {
+        self.fillWidthConstraint.constant = w * (CGFloat)self.currentFraction;
+    }
+}
+
+- (void)updateProgress:(double)fraction received:(int64_t)received expected:(int64_t)expected speed:(double)speed {
+    if (expected > 0) {
+        if (fraction < 0.0) fraction = 0.0;
+        if (fraction > 1.0) fraction = 1.0;
+        self.currentFraction = fraction;
+        self.percentLabel.text = [NSString stringWithFormat:@"%.1f%%", fraction * 100.0];
+
+        NSString *sizePart = [NSString stringWithFormat:@"%@ / %@", TSFormatBytes(received), TSFormatBytes(expected)];
+        if (speed > 0.0) {
+            self.detailLabel.text = [NSString stringWithFormat:@"%@ · %@", sizePart, TSFormatSpeed(speed)];
+        } else {
+            self.detailLabel.text = sizePart;
+        }
+
+        CGFloat w = self.trackView.bounds.size.width;
+        if (w > 0.0) {
+            self.fillWidthConstraint.constant = w * (CGFloat)fraction;
+            [UIView animateWithDuration:0.12
+                                  delay:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                             animations:^{
+                [self.trackView layoutIfNeeded];
+            } completion:nil];
+        }
+    } else if (received > 0) {
+        self.percentLabel.text = TSFormatBytes(received);
+        if (speed > 0.0) {
+            self.detailLabel.text = [NSString stringWithFormat:@"已下载 %@ · %@", TSFormatBytes(received), TSFormatSpeed(speed)];
+        } else {
+            self.detailLabel.text = [NSString stringWithFormat:@"已下载 %@", TSFormatBytes(received)];
+        }
+    }
+}
+
+@end
+
 static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remoteURL, void (^completion)(BOOL, NSError *));
 
 @interface TSRemoteDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
 @property (nonatomic, copy) void (^completion)(BOOL, NSError *);
-@property (nonatomic, weak) UIAlertController *alertController;
-@property (nonatomic, strong) UIProgressView *progressView;
+@property (nonatomic, strong) TSDownloadProgressContentViewController *contentVC;
 @property (nonatomic, copy) NSString *downloadedFilePath;
-@property (nonatomic, assign) BOOL finishedMovingFile;
+@property (nonatomic, assign) CFAbsoluteTime lastUpdateTime;
+@property (nonatomic, assign) CFAbsoluteTime lastSpeedTime;
+@property (nonatomic, assign) int64_t lastSpeedBytes;
+@property (nonatomic, assign) double smoothedSpeed;
 @end
 
 @implementation TSRemoteDownloadDelegate
@@ -56,72 +214,70 @@ static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remo
     });
 }
 
-- (void)attachProgressViewIfNeeded {
-    UIAlertController *alert = self.alertController ?: [objc_getClass("TSPresentationDelegate") activityController];
-    if (!alert) return;
-    self.alertController = alert;
-
-    if (self.progressView) return;
-
-    alert.message = @"0.0%\n\n";
-
-    UIProgressView *pv = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-    pv.progress = 0.0f;
-    pv.translatesAutoresizingMaskIntoConstraints = NO;
-    pv.layer.cornerRadius = 2.0;
-    pv.clipsToBounds = YES;
-
-    [alert.view addSubview:pv];
-    [NSLayoutConstraint activateConstraints:@[
-        [pv.leadingAnchor constraintEqualToAnchor:alert.view.leadingAnchor constant:20.0],
-        [pv.trailingAnchor constraintEqualToAnchor:alert.view.trailingAnchor constant:-20.0],
-        [pv.bottomAnchor constraintEqualToAnchor:alert.view.bottomAnchor constant:-58.0],
-        [pv.heightAnchor constraintEqualToConstant:4.0]
-    ]];
-
-    self.progressView = pv;
-}
-
 - (void)URLSession:(NSURLSession *)session
       downloadTask:(NSURLSessionDownloadTask *)downloadTask
       didWriteData:(int64_t)bytesWritten
  totalBytesWritten:(int64_t)totalBytesWritten
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self attachProgressViewIfNeeded];
-        UIAlertController *alert = self.alertController;
-        if (!alert) return;
+    (void)session;
+    (void)downloadTask;
+    (void)bytesWritten;
 
-        double receivedMB = (double)totalBytesWritten / 1048576.0;
-        if (totalBytesExpectedToWrite > 0) {
-            double frac = (double)totalBytesWritten / (double)totalBytesExpectedToWrite;
-            if (frac < 0.0) frac = 0.0;
-            if (frac > 1.0) frac = 1.0;
-            [self.progressView setProgress:(float)frac animated:YES];
-            double totalMB = (double)totalBytesExpectedToWrite / 1048576.0;
-            alert.message = [NSString stringWithFormat:@"%.1f%%  (%.2f MB / %.2f MB)\n\n",
-                             frac * 100.0, receivedMB, totalMB];
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    BOOL isFinal = (totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite);
+    double speedSnapshot = 0.0;
+
+    @synchronized(self) {
+        if (self.lastSpeedTime == 0.0) {
+            self.lastSpeedTime = now;
+            self.lastSpeedBytes = totalBytesWritten;
         } else {
-            alert.message = [NSString stringWithFormat:@"%.2f MB\n\n", receivedMB];
+            double dt = now - self.lastSpeedTime;
+            if (dt >= 0.25) {
+                double instSpeed = (double)(totalBytesWritten - self.lastSpeedBytes) / dt;
+                if (instSpeed < 0.0) instSpeed = 0.0;
+                self.smoothedSpeed = (self.smoothedSpeed > 0.0) ? (0.65 * self.smoothedSpeed + 0.35 * instSpeed) : instSpeed;
+                self.lastSpeedTime = now;
+                self.lastSpeedBytes = totalBytesWritten;
+            }
         }
+
+        if (!isFinal && self.lastUpdateTime > 0.0 && (now - self.lastUpdateTime) < 0.06) {
+            return;
+        }
+        self.lastUpdateTime = now;
+        speedSnapshot = self.smoothedSpeed;
+    }
+
+    double frac = (totalBytesExpectedToWrite > 0)
+        ? ((double)totalBytesWritten / (double)totalBytesExpectedToWrite)
+        : 0.0;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.contentVC updateProgress:frac
+                              received:totalBytesWritten
+                              expected:totalBytesExpectedToWrite
+                                 speed:speedSnapshot];
     });
 }
 
 - (void)URLSession:(NSURLSession *)session
       downloadTask:(NSURLSessionDownloadTask *)downloadTask
 didFinishDownloadingToURL:(NSURL *)location {
+    (void)session;
+    (void)downloadTask;
     NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tmp.ipa"];
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:tmpPath error:nil];
 
     BOOL moved = [fm moveItemAtPath:location.path toPath:tmpPath error:nil];
-    self.finishedMovingFile = moved;
     self.downloadedFilePath = moved ? tmpPath : nil;
 }
 
 - (void)URLSession:(NSURLSession *)session
               task:(NSURLSessionTask *)task
 didCompleteWithError:(NSError *)error {
+    (void)task;
     [session finishTasksAndInvalidate];
 
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -179,21 +335,34 @@ static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remo
 
     NSURLRequest *request = [NSURLRequest requestWithURL:remoteURL];
     dispatch_async(dispatch_get_main_queue(), ^{
+        TSDownloadProgressContentViewController *contentVC = [[TSDownloadProgressContentViewController alloc] init];
         TSRemoteDownloadDelegate *delegate = [[TSRemoteDownloadDelegate alloc] init];
         delegate.completion = completion;
+        delegate.contentVC = contentVC;
 
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration defaultSessionConfiguration];
         NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
         NSURLSessionDownloadTask *task = [session downloadTaskWithRequest:request];
 
         Class presentationCls = objc_getClass("TSPresentationDelegate");
-        NSString *title = TSLoc(@"DOWNLOADING", @"Downloading...");
-        [presentationCls startActivity:title withCancelHandler:^{
+        NSString *title = TSLoc(@"DOWNLOADING", @"正在下载...");
+        NSString *cancelTitle = TSLoc(@"CANCEL_BUTTON", @"Cancel");
+
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                       message:nil
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert setValue:contentVC forKey:@"contentViewController"];
+        [alert addAction:[UIAlertAction actionWithTitle:cancelTitle
+                                                  style:UIAlertActionStyleCancel
+                                                handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            [presentationCls setActivityController:nil];
             [task cancel];
             [session invalidateAndCancel];
-        }];
+        }]];
 
-        [delegate attachProgressViewIfNeeded];
+        [presentationCls setActivityController:alert];
+        [presentationCls presentViewController:alert animated:YES completion:nil];
         [task resume];
     });
 }
