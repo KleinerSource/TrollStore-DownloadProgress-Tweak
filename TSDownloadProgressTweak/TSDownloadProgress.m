@@ -32,6 +32,8 @@ static NSString *TSLoc(NSString *key, NSString *fallback) {
     return fallback;
 }
 
+static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remoteURL, void (^completion)(BOOL, NSError *));
+
 @interface TSRemoteDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
 @property (nonatomic, copy) void (^completion)(BOOL, NSError *);
 @property (nonatomic, weak) UIAlertController *alertController;
@@ -41,6 +43,18 @@ static NSString *TSLoc(NSString *key, NSString *fallback) {
 @end
 
 @implementation TSRemoteDownloadDelegate
+
++ (void)load {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class cls = objc_getClass("TSInstallationController");
+        if (!cls) return;
+        Method m = class_getClassMethod(cls, @selector(handleAppInstallFromRemoteURL:completion:));
+        if (m) {
+            method_setImplementation(m, (IMP)ts_hook_handleAppInstallFromRemoteURL);
+        }
+    });
+}
 
 - (void)attachProgressViewIfNeeded {
     UIAlertController *alert = self.alertController ?: [objc_getClass("TSPresentationDelegate") activityController];
@@ -182,14 +196,4 @@ static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remo
         [delegate attachProgressViewIfNeeded];
         [task resume];
     });
-}
-
-__attribute__((constructor))
-static void TSDownloadProgressInit(void) {
-    Class cls = objc_getClass("TSInstallationController");
-    if (!cls) return;
-    Method m = class_getClassMethod(cls, @selector(handleAppInstallFromRemoteURL:completion:));
-    if (m) {
-        method_setImplementation(m, (IMP)ts_hook_handleAppInstallFromRemoteURL);
-    }
 }
