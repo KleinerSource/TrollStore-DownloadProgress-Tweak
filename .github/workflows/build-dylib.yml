@@ -1,4 +1,4 @@
-name: Build TSDownloadProgress dylib
+name: Build TRPlus dylib
 
 on:
   push:
@@ -19,21 +19,21 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Build TSDownloadProgress.dylib
+      - name: Build TRPlus.dylib
         run: |
-          make -C TSDownloadProgressTweak
+          make -C TRPlus
 
       - name: Verify Mach-O dylib output
         run: |
-          file TSDownloadProgressTweak/TSDownloadProgress.dylib
-          otool -L TSDownloadProgressTweak/TSDownloadProgress.dylib
-          otool -l TSDownloadProgressTweak/TSDownloadProgress.dylib | grep -A 3 LC_ID_DYLIB
-          nm -gU TSDownloadProgressTweak/TSDownloadProgress.dylib || true
+          file TRPlus/TRPlus.dylib
+          otool -L TRPlus/TRPlus.dylib
+          otool -l TRPlus/TRPlus.dylib | grep -A 3 LC_ID_DYLIB
+          nm -gU TRPlus/TRPlus.dylib || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TSDownloadProgress-dylib
+          name: TRPlus-dylib
           path: |
-            TSDownloadProgressTweak/TSDownloadProgress.dylib
+            TRPlus/TRPlus.dylib
             TrollStore.entitlements.plist

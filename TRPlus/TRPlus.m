@@ -15,7 +15,21 @@
 
 @interface TSInstallationController : NSObject
 + (void)handleAppInstallFromRemoteURL:(NSURL *)remoteURL completion:(void (^)(BOOL, NSError *))completion;
++ (void)handleAppInstallFromFile:(NSString *)path forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError *))completion;
 + (void)presentInstallationAlertIfEnabledForFile:(NSString *)path isRemoteInstall:(BOOL)remoteInstall completion:(void (^)(BOOL, NSError *))completion;
+@end
+
+@interface TSAppInfo : NSObject
+- (instancetype)initWithIPAPath:(NSString *)ipaPath;
+- (instancetype)initWithAppBundlePath:(NSString *)bundlePath;
+- (void)sync_loadBasicInfo;
+- (NSString *)displayName;
+- (NSString *)bundleIdentifier;
+@end
+
+@interface TSApplicationsManager : NSObject
++ (instancetype)sharedInstance;
+- (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
 @end
 
 static NSString *TSLoc(NSString *key, NSString *fallback) {
@@ -204,6 +218,114 @@ static const CGFloat kTSProgressBarWidth = 230.0;
 @end
 
 static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remoteURL, void (^completion)(BOOL, NSError *));
+static void (*ts_orig_handleAppInstallFromFile)(id, SEL, NSString *, BOOL, void (^)(BOOL, NSError *));
+static void ts_hook_handleAppInstallFromFile(id self, SEL _cmd, NSString *path, BOOL force, void (^completion)(BOOL, NSError *));
+static NSMutableSet *ts_activeInstallWrappers = nil;
+
+static void TSExtractAppMetaFromPath(NSString *path, NSString **outBundleID, NSString **outDisplayName) {
+    if (outBundleID) *outBundleID = nil;
+    if (outDisplayName) *outDisplayName = nil;
+    if (path.length == 0) return;
+
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir]) return;
+
+    Class appInfoCls = objc_getClass("TSAppInfo");
+    if (!appInfoCls) return;
+
+    @try {
+        id info = [appInfoCls alloc];
+        info = isDir ? [info initWithAppBundlePath:path] : [info initWithIPAPath:path];
+        if (!info) return;
+        [info sync_loadBasicInfo];
+        if (outBundleID) *outBundleID = [info bundleIdentifier];
+        if (outDisplayName) *outDisplayName = [info displayName];
+    } @catch (NSException *exception) {
+        (void)exception;
+    }
+}
+
+static void TSPromptOpenInstalledApp(NSString *bundleID, NSString *displayName) {
+    if (bundleID.length == 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        Class presentationCls = objc_getClass("TSPresentationDelegate");
+        if (!presentationCls) return;
+
+        NSString *title = TSLoc(@"BATCH_INSTALL_STATUS_SUCCESS", @"安装成功");
+        NSString *message = displayName.length > 0
+            ? [NSString stringWithFormat:@"“%@”已安装完成，是否立即打开？", displayName]
+            : @"应用已安装完成，是否立即打开？";
+        NSString *cancelTitle = TSLoc(@"CANCEL_BUTTON", @"取消");
+        NSString *openTitle = TSLoc(@"ACTION_OPEN", @"打开");
+
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:cancelTitle
+                                                  style:UIAlertActionStyleCancel
+                                                handler:nil]];
+        UIAlertAction *openAction = [UIAlertAction actionWithTitle:openTitle
+                                                             style:UIAlertActionStyleDefault
+                                                           handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            Class appsMgrCls = objc_getClass("TSApplicationsManager");
+            if (appsMgrCls) {
+                [[appsMgrCls sharedInstance] openApplicationWithBundleID:bundleID];
+            }
+        }];
+        [alert addAction:openAction];
+        alert.preferredAction = openAction;
+
+        [presentationCls presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+static void ts_hook_handleAppInstallFromFile(id self, SEL _cmd, NSString *path, BOOL force, void (^completion)(BOOL, NSError *)) {
+    if (!ts_orig_handleAppInstallFromFile) {
+        if (completion) completion(NO, nil);
+        return;
+    }
+
+    if (completion && ts_activeInstallWrappers) {
+        BOOL alreadyWrapped = NO;
+        @synchronized(ts_activeInstallWrappers) {
+            alreadyWrapped = [ts_activeInstallWrappers containsObject:(id)completion];
+        }
+        if (alreadyWrapped) {
+            ts_orig_handleAppInstallFromFile(self, _cmd, path, force, completion);
+            return;
+        }
+    }
+
+    NSString *bundleID = nil;
+    NSString *displayName = nil;
+    TSExtractAppMetaFromPath(path, &bundleID, &displayName);
+
+    __block __weak id weakWrapped = nil;
+    void (^wrapped)(BOOL, NSError *) = [^(BOOL didInstall, NSError *error) {
+        id strongSelfBlock = weakWrapped;
+        if (strongSelfBlock && ts_activeInstallWrappers) {
+            @synchronized(ts_activeInstallWrappers) {
+                [ts_activeInstallWrappers removeObject:strongSelfBlock];
+            }
+        }
+        if (completion) {
+            completion(didInstall, error);
+        }
+        if (didInstall && !error && bundleID.length > 0) {
+            TSPromptOpenInstalledApp(bundleID, displayName);
+        }
+    } copy];
+
+    weakWrapped = wrapped;
+    if (ts_activeInstallWrappers) {
+        @synchronized(ts_activeInstallWrappers) {
+            [ts_activeInstallWrappers addObject:wrapped];
+        }
+    }
+
+    ts_orig_handleAppInstallFromFile(self, _cmd, path, force, wrapped);
+}
 
 @interface TSRemoteDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
 @property (nonatomic, copy) void (^completion)(BOOL, NSError *);
@@ -220,11 +342,16 @@ static void ts_hook_handleAppInstallFromRemoteURL(id self, SEL _cmd, NSURL *remo
 + (void)load {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        ts_activeInstallWrappers = [NSMutableSet set];
         Class cls = objc_getClass("TSInstallationController");
         if (!cls) return;
-        Method m = class_getClassMethod(cls, @selector(handleAppInstallFromRemoteURL:completion:));
-        if (m) {
-            method_setImplementation(m, (IMP)ts_hook_handleAppInstallFromRemoteURL);
+        Method remoteMethod = class_getClassMethod(cls, @selector(handleAppInstallFromRemoteURL:completion:));
+        if (remoteMethod) {
+            method_setImplementation(remoteMethod, (IMP)ts_hook_handleAppInstallFromRemoteURL);
+        }
+        Method fileMethod = class_getClassMethod(cls, @selector(handleAppInstallFromFile:forceInstall:completion:));
+        if (fileMethod) {
+            ts_orig_handleAppInstallFromFile = (void (*)(id, SEL, NSString *, BOOL, void (^)(BOOL, NSError *)))method_setImplementation(fileMethod, (IMP)ts_hook_handleAppInstallFromFile);
         }
     });
 }
